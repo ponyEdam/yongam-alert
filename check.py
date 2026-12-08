@@ -41,6 +41,7 @@ WATCH_DATES = [d.strip() for d in os.environ.get("WATCH_DATES", "20261230,202612
 SITE_NO = os.environ.get("SITE_NO", "0013").strip()
 SCREEN_NO = os.environ.get("SCREEN_NO", "018").strip()
 NAVER_PLACE_ID = os.environ.get("NAVER_PLACE_ID", "12298207").strip()
+KNOWN_OPEN = os.environ.get("KNOWN_OPEN", "20261229").strip()  # 이미 열린 걸 아는 날짜(판별 검증용)
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "270"))
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "30"))
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
@@ -136,25 +137,45 @@ def naver_page(ymd):
         return r.read().decode("utf-8", "replace")
 
 
-def has_keyword(html):
-    esc = "".join(f"\\u{ord(c):04x}" for c in KEYWORD)
-    return KEYWORD in html or esc.lower() in html.lower()
+def has_text(html, word):
+    esc = "".join(f"\\u{ord(c):04x}" for c in word)
+    return word in html or esc.lower() in html.lower()
 
 
-def naver_status(ymd, reference_clean):
-    """(열림 True/False, IMAX 표시 True/False/None)"""
-    html = naver_page(ymd)
-    if not reference_clean:
-        raise RuntimeError("네이버 기준 페이지에도 영화가 보여서 날짜 판별 불가")
-    opened = has_keyword(html)
-    imax = ("IMAX" in html or "아이맥스" in html) if opened else None
-    return opened, imax
+def date_in(html, ymd):
+    y, m, d = ymd[:4], ymd[4:6], ymd[6:]
+    return any(p in html for p in (f"{y}-{m}-{d}", ymd, f"{y}.{m}.{d}", f"{y}/{m}/{d}"))
 
 
-def naver_reference_clean():
-    """아직 안 열렸을 먼 미래 날짜 페이지에 영화 이름이 없어야 네이버 판별을 믿을 수 있다."""
+def date_like(html):
+    found = re.findall(r"20\d{2}[-./]?[01]\d[-./]?[0-3]\d", html)
+    return sorted(set(found))[:20]
+
+
+def naver_open_dates(pending):
+    """
+    네이버 상영시간표 페이지의 '날짜 탭'에 그 날짜가 생기면 극장이 그날을 연 것.
+    판별을 믿으려면: 이미 열린 날짜(KNOWN_OPEN)는 보이고, 60일 뒤 날짜는 안 보여야 한다.
+    """
+    today = now_kst().strftime("%Y%m%d")
+    html = naver_page(today)
     far = (now_kst() + timedelta(days=60)).strftime("%Y%m%d")
-    return not has_keyword(naver_page(far))
+    if not date_in(html, KNOWN_OPEN) or date_in(html, far):
+        raise RuntimeError(f"네이버 날짜 판별 불가 (len={len(html)}, 날짜들={date_like(html)})")
+    result = {}
+    for ymd in pending:
+        if not date_in(html, ymd):
+            continue
+        day = naver_page(ymd)
+        dune = has_text(day, "파트 3") or has_text(day, "파트3")
+        imax = has_text(day, "IMAX") or has_text(day, "아이맥스")
+        if dune and imax:
+            result[ymd] = (f"{fmt(ymd)} 열림 (듄3·IMAX 표시 있음, 네이버 기준)", True)
+        elif dune:
+            result[ymd] = (f"{fmt(ymd)} 열림 (듄3 있음, IMAX 표시 없음, 네이버 기준)", True)
+        else:
+            result[ymd] = (f"{fmt(ymd)} 극장 날짜 열림 (듄3 아직 안 보임, 네이버 기준)", False)
+    return result
 
 
 # ---------- 상태 ----------
@@ -201,13 +222,7 @@ def check_once(state, ctx):
     # 소스 2: 네이버 (CGV 실패 시)
     if source is None:
         try:
-            if ctx.get("naver_ref") is None:
-                ctx["naver_ref"] = naver_reference_clean()
-            for ymd in pending:
-                opened, imax = naver_status(ymd, ctx["naver_ref"])
-                if opened:
-                    tag = "IMAX 표시 있음" if imax else "IMAX 표시 없음"
-                    results[ymd] = (f"{fmt(ymd)} 열림 ({tag}, 네이버 기준)", bool(imax))
+            results = naver_open_dates(pending)
             source = "네이버"
         except Exception as e:
             errors.append(f"네이버 {e}")
@@ -260,10 +275,11 @@ def main():
             errors += 1
             log(f"오류: {e}")
             today = now_kst().strftime("%Y%m%d")
-            if errors >= 3 and state.get("last_error_day") != today:
+            key = today + str(e)[:40]
+            if errors >= 3 and state.get("last_error_key") != key:
                 notify("⚠️ 용아맥 감시 점검 필요", f"조회가 계속 실패해요: {e}",
                        priority=3, tags=["warning"])
-                state["last_error_day"] = today
+                state["last_error_key"] = key
         if json.dumps(state, sort_keys=True) != before:
             save_state(state)
         if time.time() + POLL_INTERVAL > deadline:
