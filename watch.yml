@@ -1,0 +1,53 @@
+name: yongam-watch
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # 5분마다 시작 (GitHub 사정에 따라 늦어질 수 있음)
+  workflow_dispatch:
+    inputs:
+      test_notify:
+        description: "테스트 알림만 보내기"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # seen.json(이미 알린 날짜) 저장용
+
+concurrency:
+  group: yongam-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      MOVIE_NO: "여기에_듄3_영화코드"
+      SITE_NO: "0013"
+      SCREEN_NO: "018"
+      POLL_SECONDS: "270"
+      POLL_INTERVAL: "30"
+      TEST_NOTIFY: ${{ inputs.test_notify && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install curl_cffi
+
+      - run: python check.py
+
+      - name: save seen.json
+        if: always()
+        run: |
+          if [ -f seen.json ] && [ -n "$(git status --porcelain seen.json)" ]; then
+            git config user.name "yongam-bot"
+            git config user.email "yongam-bot@users.noreply.github.com"
+            git add seen.json
+            git commit -m "update seen dates"
+            git pull --rebase
+            git push
+          fi
