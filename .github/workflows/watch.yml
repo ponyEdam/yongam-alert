@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 8
     env:
       NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-      MOVIE_NO: "여기에_듄3_영화코드"
+      MOVIE_NO: "30001790"
       SITE_NO: "0013"
       SCREEN_NO: "018"
       POLL_SECONDS: "270"
